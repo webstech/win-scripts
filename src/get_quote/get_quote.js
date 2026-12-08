@@ -22,6 +22,7 @@
 // git config --add tdn.quotes "1428"
 // git config --add tdn.filter \n\s+([0-9.]+)\s*\r*\n
 // git config --add tdn.url https://www.tdstructurednotes.com/snp/noteDetails.action?noteId=$SYM$
+// git config --add tdn.selector=#product-performance > div > div:nth-child(2) > div > p
 
 import axios from 'axios';
 import * as child_process from "child_process";
@@ -88,6 +89,10 @@ if (commandOptions.filter.length || commandOptions.group.length) {
     commandOptions.db = undefined;
     commandOptions.file = undefined;
 }
+
+// Set the date for csv file values
+const date = new Date();
+const dateString = date.toLocaleDateString();
 
 (async () => {
 	if (!commandOptions.dir) {
@@ -173,6 +178,7 @@ async function processGroup(quotes, {connection, browser}, group, baseGroup = un
 	const table = await git(["config", "--default", baseGroup ? baseGroup : group, "--get", `${group}.table` ]);
 	const filterRegex = new RegExp(filter);
 	const puppetRegex = new RegExp(/([0-9]*\.[0-9][0-9])/);
+	const updatedRegex = new RegExp(/(,[0-9\-/]+)(,\*)?/);
     const insert = `insert into ${table} set ?`;
 	let fallback;
 	debugLog(`Group ${group}${baseGroup ? `: fallback from ${baseGroup}` : ""} Table: ${table}`);
@@ -186,9 +192,15 @@ async function processGroup(quotes, {connection, browser}, group, baseGroup = un
             // puppeteer selector still somewhat experimental
             if (selector) {
                 const page = await browser.newPage();
+
                 try {
-                    await page.goto(uri);
-		            debug(`Got page`);
+                    const response = await page.goto(uri, { waitUntil: "networkidle0" });
+
+                    if (response.status() === 404 && response.url().toUpperCase() === uri.toUpperCase()) {
+                        throw new Error(`❌ Failed Request: ${response.status()} - ${response.url()}`);
+                    }
+
+		            debug(`Got a page`);
                     const cooks = await acceptCookie(page);
                     if (cooks) {
                         await setTimeout(1000); // give it a second to recompose
@@ -210,9 +222,9 @@ async function processGroup(quotes, {connection, browser}, group, baseGroup = un
                         await page.waitForSelector(selector);
                         value = await page.$eval(selector, el => el.textContent);
                     }
+
 		            debug(`Checking value "${value}"`);
                     const quoteMatch = puppetRegex.exec(value);
-                    await page.close();
                     debug(quoteMatch);
 
                     if (quoteMatch) {
@@ -221,9 +233,9 @@ async function processGroup(quotes, {connection, browser}, group, baseGroup = un
                         continue;
                     }
                 } catch (error) {
-                    debug(await page.content())
+                    // debug(await page.content()); // use only if piping to file
+                } finally {
                     await page.close();
-                    throw error;
                 }
 
             } else {
@@ -276,13 +288,29 @@ async function processGroup(quotes, {connection, browser}, group, baseGroup = un
 			} catch (error) {
 				console.log(`Insert failed\n${error}`);
 			}
+            quote += "," + dateString;
 		} else {
+            quote = 0;
 			console.log(`No quote found for ${symbol}`);
+
+            if (quotes.get(symbol)) {
+                quote = quotes.get(symbol);
+
+                const commaMatch = updatedRegex.exec(quote);
+                debug(commaMatch);
+                if (!commaMatch) {
+                    quote += `,${dateString},*`;  // flag as not updated today
+                } else {
+                    if (!commaMatch[2]) {
+                        quote += `,*`;  // flag as not updated
+                    }
+                }
+            }
 			// debug(`searching for ${filter}:\n${response.data.toString()}`);
 		}
 
         // set to new, existing, or zero.
-        quotes.set(symbol, quote || quotes.get(symbol) || 0);
+        quotes.set(symbol, quote);
 	}
 
 	return fallback;
@@ -327,7 +355,11 @@ async function getData(uri, symbol) {
 async function loadQuotes(fileName) {
     debug(`Reading file ${fileName}`)
     const csv = await readFile(fileName, { encoding: 'utf8' });
-    const quotes = new Map(csv.split(/\n/).map(l => l.split(",")));
+	const quoteRegex = new RegExp(/^([^,]+),?(.*)/);
+    const quotes = new Map(csv.split(/\n/).map(l => {
+        const parse = quoteRegex.exec(l);
+        return [parse[1], parse[2]];
+    }));
     debug(quotes);
     return quotes;
 }
