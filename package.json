@@ -25,6 +25,6 @@
     "src\\scripts"
   ],
   "allowScripts": {
-    "dugite@3.3.2": true
+    "dugite@3.3.3": true
   }
 }
